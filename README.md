@@ -1,12 +1,15 @@
 # JMGO Projector — ESPHome Package
 
 Control a JMGO projector from Home Assistant using an ESP32 over Wi-Fi.
-Sends key events via LAN (TCP port 9005) and wakes the projector via BLE advertising.
+Sends key events via LAN (TCP port 9005), wakes the projector from sleep as a Bluetooth
+keyboard, and powers it on via BLE advertising.
 Supports ESP32-C3, C6, S3, C5, and classic ESP32.
 
 ## Features
 
-- Power switch with real state detection (TCP probe every 5 s)
+- **Status** sensor: On / Asleep / Off (probed about once a second)
+- Power switch that handles both sleep and power-off
+- Any navigation, volume or media button wakes a sleeping projector, like the real remote
 - Full navigation: Up / Down / Left / Right / OK / Back / Home / Menu
 - Volume Up / Down
 - Play, Quick Settings, Calibrate, Sleep
@@ -87,7 +90,7 @@ esphome:
       name: ${projector_name}
 ```
 
-All 18 projector entities (Power, Up, Down …) will appear under the
+All projector entities (Power, Up, Down …) will appear under the
 **JMGO N1S 4K** sub-device in HA. The ESP32 board itself remains **ESP LUX**.
 
 ## Substitutions reference
@@ -125,7 +128,34 @@ substitutions:
   key_calibrate:      "2012"
 ```
 
-## BLE wake
+## Status
+
+| Status | Port 9005 (JMGO remote) | Port 8009 (Google Cast) |
+|---|---|---|
+| **On** | open | any |
+| **Asleep** | blocked | open |
+| **Off** | closed | closed |
+
+During sleep Android and Wi-Fi keep running, but Android TV's *Low Power Standby* firewall
+blocks port 9005 while exempting Cast. That also means LAN keys cannot wake the projector.
+"Off" also covers a projector that is not reachable on the network. The **Online** sensor
+and the **Power** switch are on only when the status is *On*.
+
+## Waking from sleep (pair once)
+
+A sleeping projector wakes on a key press from a paired Bluetooth keyboard, so the ESP32
+acts as one. Pair it once while the projector is on:
+
+1. Press **Pair Bluetooth Remote** in Home Assistant (pairing mode lasts 2 minutes).
+2. On the projector, open the Bluetooth / remotes & accessories settings, add an accessory
+   and pick **ESPHome Remote**.
+3. The **Bluetooth Remote** sensor in Home Assistant changes to connected.
+
+The pairing survives reboots of both devices. After that, the **Power** switch or any
+remote button wakes the projector; the button press that wakes it does nothing else.
+Outside pairing mode, unknown Bluetooth hosts are rejected.
+
+## BLE wake (power on from off)
 
 The BLE wake payloads encode the projector's BLE MAC address.
 The default is for the JMGO N1S 4K (MAC `F0:ED:51:3D:14:0D`).

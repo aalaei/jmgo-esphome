@@ -56,6 +56,7 @@ esp32:
       CONFIG_BT_ENABLED: "y"
       CONFIG_BT_BLUEDROID_ENABLED: "n"
       CONFIG_BT_NIMBLE_ENABLED: "y"
+      CONFIG_BT_NIMBLE_NVS_PERSIST: "y"   # remember the projector pairing
 
 # ── Component: injects C++ header + IP setup ─────────────────────────────────
 external_components:
@@ -66,7 +67,8 @@ external_components:
 jmgo:
   projector_ip: "${projector_ip}"
 
-# ── Power state (TCP probe every 5 s) ────────────────────────────────────────
+# ── Projector status: On / Asleep / Off ──────────────────────────────────────
+# Probed about once a second by a background task (see jmgo_lan_ble.h).
 globals:
   - id: g_online
     type: bool
@@ -74,31 +76,25 @@ globals:
     initial_value: 'false'
 
 interval:
-  - interval: 5s
+  - interval: 500ms
     then:
       - lambda: |-
-          if (jmgo_projector_ip_u32 == 0) return;
-          int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-          if (fd < 0) return;
-          ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-          struct sockaddr_in addr{};
-          addr.sin_family      = AF_INET;
-          addr.sin_port        = htons(9005);
-          addr.sin_addr.s_addr = jmgo_projector_ip_u32;
-          ::connect(fd, (struct sockaddr*)&addr, sizeof(addr));
-          fd_set w; FD_ZERO(&w); FD_SET(fd, &w);
-          struct timeval tv{0, 300000};
-          bool online = false;
-          if (::select(fd + 1, nullptr, &w, nullptr, &tv) > 0) {
-            int err = 0; socklen_t el = sizeof(err);
-            ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el);
-            online = (err == 0);
-          }
-          ::close(fd);
-          if (id(g_online) != online) {
-            id(g_online) = online;
-            id(projector_online).publish_state(online);
-          }
+          if (esphome::network::is_connected()) jmgo_start();
+          static JmgoState last = JmgoState::UNKNOWN;
+          JmgoState state = jmgo_state;
+          if (state == last) return;
+          last = state;
+          id(g_online) = state == JmgoState::ON;
+          id(projector_online).publish_state(id(g_online));
+          id(projector_status).publish_state(jmgo_state_text(state));
+
+text_sensor:
+  - platform: template
+    id: projector_status
+    name: "Status"
+    icon: mdi:projector
+    device_id: "${projector_id}"
+    update_interval: never
 
 binary_sensor:
   - platform: template
@@ -107,17 +103,25 @@ binary_sensor:
     device_class: connectivity
     device_id: "${projector_id}"
 
+  - platform: template
+    name: "Bluetooth Remote"
+    device_class: connectivity
+    entity_category: diagnostic
+    device_id: "${projector_id}"
+    lambda: return jmgo_hid_ready.load();
+
 # ── Scripts ──────────────────────────────────────────────────────────────────
 script:
   - id: script_ble_wake
     mode: single
     then:
-      - lambda: jmgo_ble_wake_burst();
+      - lambda: jmgo_wake_async(true);
 
+  # Asleep: Bluetooth key press. Off: BLE wake burst. On: nothing.
   - id: script_power_on
     mode: single
     then:
-      - lambda: jmgo_ble_wake_burst();
+      - lambda: jmgo_wake_async();
 
   - id: script_power_off
     mode: single
@@ -127,7 +131,7 @@ script:
   - id: script_quick_settings
     mode: single
     then:
-      - lambda: jmgo_key(${key_quick_settings});
+      - lambda: jmgo_press(${key_quick_settings});
 
 # ── Power switch ──────────────────────────────────────────────────────────────
 switch:
@@ -155,6 +159,14 @@ button:
       - script.execute: script_ble_wake
 
   - platform: template
+    name: "Pair Bluetooth Remote"
+    device_id: "${projector_id}"
+    icon: mdi:bluetooth-connect
+    entity_category: diagnostic
+    on_press:
+      - lambda: jmgo_hid_start_pairing();
+
+  - platform: template
     name: "Quick Settings"
     device_id: "${projector_id}"
     icon: mdi:cog-outline
@@ -166,84 +178,84 @@ button:
     device_id: "${projector_id}"
     icon: mdi:image-filter-center-focus
     on_press:
-      - lambda: jmgo_key(${key_calibrate});
+      - lambda: jmgo_press(${key_calibrate});
 
   - platform: template
     name: "Up"
     device_id: "${projector_id}"
     icon: mdi:arrow-up-circle
     on_press:
-      - lambda: jmgo_key(${key_up});
+      - lambda: jmgo_press(${key_up});
 
   - platform: template
     name: "Down"
     device_id: "${projector_id}"
     icon: mdi:arrow-down-circle
     on_press:
-      - lambda: jmgo_key(${key_down});
+      - lambda: jmgo_press(${key_down});
 
   - platform: template
     name: "Left"
     device_id: "${projector_id}"
     icon: mdi:arrow-left-circle
     on_press:
-      - lambda: jmgo_key(${key_left});
+      - lambda: jmgo_press(${key_left});
 
   - platform: template
     name: "Right"
     device_id: "${projector_id}"
     icon: mdi:arrow-right-circle
     on_press:
-      - lambda: jmgo_key(${key_right});
+      - lambda: jmgo_press(${key_right});
 
   - platform: template
     name: "OK"
     device_id: "${projector_id}"
     icon: mdi:circle-outline
     on_press:
-      - lambda: jmgo_key(${key_ok});
+      - lambda: jmgo_press(${key_ok});
 
   - platform: template
     name: "Back"
     device_id: "${projector_id}"
     icon: mdi:arrow-left
     on_press:
-      - lambda: jmgo_key(${key_back});
+      - lambda: jmgo_press(${key_back});
 
   - platform: template
     name: "Home"
     device_id: "${projector_id}"
     icon: mdi:home
     on_press:
-      - lambda: jmgo_key(${key_home});
+      - lambda: jmgo_press(${key_home});
 
   - platform: template
     name: "Menu"
     device_id: "${projector_id}"
     icon: mdi:menu
     on_press:
-      - lambda: jmgo_key(${key_menu});
+      - lambda: jmgo_press(${key_menu});
 
   - platform: template
     name: "Volume Up"
     device_id: "${projector_id}"
     icon: mdi:volume-plus
     on_press:
-      - lambda: jmgo_key(${key_vol_up});
+      - lambda: jmgo_press(${key_vol_up});
 
   - platform: template
     name: "Volume Down"
     device_id: "${projector_id}"
     icon: mdi:volume-minus
     on_press:
-      - lambda: jmgo_key(${key_vol_down});
+      - lambda: jmgo_press(${key_vol_down});
 
   - platform: template
     name: "Play"
     device_id: "${projector_id}"
     icon: mdi:play
     on_press:
-      - lambda: jmgo_key(${key_play});
+      - lambda: jmgo_press(${key_play});
 
   - platform: template
     name: "Sleep"

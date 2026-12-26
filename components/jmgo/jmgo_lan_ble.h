@@ -1,12 +1,12 @@
 #pragma once
 // JMGO projector LAN + BLE wake helpers for ESPHome.
 // Framework: ESP-IDF (NimBLE via IDF native stack).
-// BLE is initialized lazily on the first wake burst, after WiFi setup
-// is complete - avoids RF coexistence init ordering issues on ESP32-C3.
+// BLE is initialized by the monitor task once the network is connected -
+// avoids RF coexistence init ordering issues on ESP32-C3.
 // TCP uses POSIX sockets via lwIP (no WiFi.h needed).
 //
 // Key IDs and macros live in the YAML (substitutions + scripts).
-// This file only provides jmgo_key(), jmgo_lan_send(), and BLE wake.
+// This file provides LAN keys, the status monitor, BLE wake and jmgo_press().
 
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -17,6 +17,10 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <string.h>
+#include <atomic>
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "jmgo_ble_hid.h"
 
 // BLE wake advertising payloads.
 // Bytes 3-8 are the projector BLE MAC in reverse byte order.
@@ -102,9 +106,8 @@ static void jmgo_key(uint16_t key_id, uint32_t hold_ms = 120, uint32_t after_ms 
   esphome::delay(after_ms);
 }
 
-// BLE wake (IDF native NimBLE - lazy init).
-// NimBLE is initialized lazily (first call to jmgo_ble_wake_burst) so it
-// never runs during ESPHome setup(), avoiding RF coexistence init issues.
+// BLE (IDF native NimBLE), started by the monitor task so it never runs
+// during ESPHome setup(), avoiding RF coexistence init issues.
 
 static volatile bool jmgo_nimble_synced = false;
 static bool jmgo_ble_started = false;
@@ -126,6 +129,7 @@ static void jmgo_ble_init() {
     return;
   }
   ble_hs_cfg.sync_cb = jmgo_ble_on_sync;
+  if (!jmgo_hid_setup()) return;
   nimble_port_freertos_init(jmgo_ble_host_task);
 
   uint32_t t0 = esphome::millis();
@@ -152,13 +156,14 @@ static void jmgo_ble_advertise_one(const uint8_t* mfr, size_t mfr_len) {
   esphome::delay(30);
 }
 
-// Blocks ~4 s (plus up to 5 s on the very first call for NimBLE host sync).
+// Powers on a projector that is off. Blocks ~4 s; runs in the wake task.
 static void jmgo_ble_wake_burst() {
-  jmgo_ble_init();
   if (!jmgo_nimble_synced) {
     ESP_LOGE("jmgo", "BLE not ready, skipping wake burst");
     return;
   }
+  jmgo_hid_adv_paused = true;  // only one advertisement can run at a time
+  ble_gap_adv_stop();
   uint32_t start = esphome::millis();
   while (esphome::millis() - start < 4000) {
     for (int i = 0; i < 5; i++) {
@@ -167,4 +172,133 @@ static void jmgo_ble_wake_burst() {
     }
   }
   ble_gap_adv_stop();
+  jmgo_hid_adv_paused = false;
+  jmgo_hid_advertise();
+}
+
+// Projector status, from which TCP ports accept a connection.
+//   9005 (JMGO remote) open  -> on
+//   only 8009 (Cast) open    -> asleep: Android TV's standby firewall blocks
+//                               9005 but exempts Cast
+//   neither                  -> off (or not on the network)
+
+enum class JmgoState : uint8_t { UNKNOWN, ON, ASLEEP, OFF };
+static std::atomic<JmgoState> jmgo_state{JmgoState::UNKNOWN};
+static const uint16_t JMGO_CAST_PORT = 8009;
+
+static const char* jmgo_state_text(JmgoState state) {
+  switch (state) {
+    case JmgoState::ON: return "On";
+    case JmgoState::ASLEEP: return "Asleep";
+    case JmgoState::OFF: return "Off";
+    default: return "Unknown";
+  }
+}
+
+static bool jmgo_port_open(uint16_t port) {
+  int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return false;
+  ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+  struct sockaddr_in addr;
+  memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(port);
+  addr.sin_addr.s_addr = jmgo_projector_ip_u32;
+  bool open = false;
+  if (::connect(fd, (struct sockaddr*) &addr, sizeof(addr)) == 0 || errno == EINPROGRESS) {
+    fd_set wfds;
+    FD_ZERO(&wfds);
+    FD_SET(fd, &wfds);
+    struct timeval tv = {0, 700000};
+    if (::select(fd + 1, NULL, &wfds, NULL, &tv) > 0) {
+      int err = 0;
+      socklen_t len = sizeof(err);
+      open = ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0;
+    }
+  }
+  ::close(fd);
+  return open;
+}
+
+static JmgoState jmgo_probe() {
+  if (jmgo_port_open(JMGO_LAN_PORT)) return JmgoState::ON;
+  return jmgo_port_open(JMGO_CAST_PORT) ? JmgoState::ASLEEP : JmgoState::OFF;
+}
+
+static void jmgo_monitor_task(void*) {
+  jmgo_ble_init();
+  JmgoState last = JmgoState::UNKNOWN;
+  int same = 0;
+  for (;;) {
+    JmgoState now = jmgo_probe();
+    same = now == last ? same + 1 : 1;
+    last = now;
+    // An open port is proof; a closed one could be a lost packet, so leaving
+    // "on" takes three matching probes.
+    if (now == JmgoState::ON || same >= 3) jmgo_state = now;
+    jmgo_hid_tick();
+    vTaskDelay(pdMS_TO_TICKS(1000));
+  }
+}
+
+// Start the monitor. Call repeatedly once the network is up; starts only once.
+static void jmgo_start() {
+  static bool started = false;
+  if (started || jmgo_projector_ip_u32 == 0) return;
+  started = xTaskCreate(jmgo_monitor_task, "jmgo_mon", 5120, nullptr, 1, nullptr) == pdPASS;
+  if (!started) ESP_LOGE("jmgo", "Not enough memory to start the monitor task");
+}
+
+// Wake / power on, in a background task so the main loop is never blocked.
+// Requests made while one is running are ignored.
+
+static std::atomic<bool> jmgo_wake_busy{false};
+
+static void jmgo_wake_from_sleep() {
+  // Left Shift wakes the projector like any other key, but cannot click
+  // anything if it turns out to be awake already.
+  for (int attempt = 0; attempt < 2; attempt++) {
+    // After an ESP32 reboot the projector may need a moment to reconnect.
+    for (int i = 0; i < 50 && !jmgo_hid_ready; i++) esphome::delay(100);
+    if (!jmgo_hid_press(0x02, 0)) continue;
+    for (int i = 0; i < 50; i++) {
+      if (jmgo_state == JmgoState::ON) {
+        ESP_LOGI("jmgo", "Projector woken by Bluetooth key press");
+        return;
+      }
+      esphome::delay(100);
+    }
+  }
+  if (jmgo_hid_ready)
+    ESP_LOGW("jmgo", "Projector did not wake up after a Bluetooth key press");
+  else
+    ESP_LOGW("jmgo", "Cannot wake: Bluetooth keyboard not connected. Pair it once with \"Pair Bluetooth Remote\"");
+}
+
+static void jmgo_wake_task(void* param) {
+  const bool burst_only = param != nullptr;
+  const JmgoState state = jmgo_state;
+  if (burst_only || state == JmgoState::OFF || state == JmgoState::UNKNOWN)
+    jmgo_ble_wake_burst();
+  else if (state == JmgoState::ASLEEP)
+    jmgo_wake_from_sleep();
+  jmgo_wake_busy = false;
+  vTaskDelete(nullptr);
+}
+
+static void jmgo_wake_async(bool burst_only = false) {
+  if (jmgo_wake_busy.exchange(true)) return;
+  if (xTaskCreate(jmgo_wake_task, "jmgo_wake", 4096, burst_only ? (void*) 1 : nullptr, 1, nullptr) != pdPASS) {
+    ESP_LOGE("jmgo", "Not enough memory to start the wake task");
+    jmgo_wake_busy = false;
+  }
+}
+
+// Remote button: like on the real remote, any key wakes a sleeping projector
+// (and does nothing else); otherwise the key is sent over the LAN.
+static void jmgo_press(uint16_t key_id) {
+  if (jmgo_state == JmgoState::ASLEEP)
+    jmgo_wake_async();
+  else
+    jmgo_key(key_id);
 }
