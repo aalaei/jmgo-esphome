@@ -69,24 +69,37 @@ jmgo:
 
 # ── Projector status: On / Asleep / Off ──────────────────────────────────────
 # Probed about once a second by a background task (see jmgo_lan_ble.h).
-globals:
-  - id: g_online
-    type: bool
-    restore_value: false
-    initial_value: 'false'
-
 interval:
   - interval: 500ms
     then:
       - lambda: |-
-          if (esphome::network::is_connected()) jmgo_start();
-          static JmgoState last = JmgoState::UNKNOWN;
-          JmgoState state = jmgo_state;
-          if (state == last) return;
-          last = state;
-          id(g_online) = state == JmgoState::ON;
-          id(projector_online).publish_state(id(g_online));
-          id(projector_status).publish_state(jmgo_state_text(state));
+          if (esphome::network::is_connected()) jmgo_start(${key_sleep});
+          static JmgoState last_real = JmgoState::UNKNOWN, last_shown = JmgoState::UNKNOWN;
+          JmgoState real = jmgo_state, shown = jmgo_shown_state();
+          if (real != last_real) {
+            last_real = real;
+            id(projector_online).publish_state(real == JmgoState::ON);
+            id(projector_status).publish_state(jmgo_state_text(real));
+          }
+          if (shown != last_shown && shown != JmgoState::UNKNOWN) {
+            last_shown = shown;
+            id(projector_power_state).publish_state(jmgo_state_text(shown));
+          }
+
+# ── Power State: read it, or set it to On / Asleep / Off ─────────────────────
+# Shows the requested state at once, and falls back to the real one on failure.
+# "Status" below only ever shows the confirmed state.
+select:
+  - platform: template
+    id: projector_power_state
+    name: "Power State"
+    icon: mdi:projector
+    device_id: "${projector_id}"
+    update_interval: never
+    options: ["On", "Asleep", "Off"]
+    set_action:
+      - lambda: |-
+          jmgo_set_power(x == "On" ? JmgoState::ON : x == "Asleep" ? JmgoState::ASLEEP : JmgoState::OFF);
 
 text_sensor:
   - platform: template
@@ -101,6 +114,7 @@ binary_sensor:
     id: projector_online
     name: "Online"
     device_class: connectivity
+    entity_category: diagnostic
     device_id: "${projector_id}"
 
   - platform: template
@@ -115,25 +129,24 @@ script:
   - id: script_ble_wake
     mode: single
     then:
-      - lambda: jmgo_wake_async(true);
+      - lambda: jmgo_burst_requested = true;
 
-  # Asleep: Bluetooth key press. Off: BLE wake burst. On: nothing.
   - id: script_power_on
     mode: single
     then:
-      - lambda: jmgo_wake_async();
+      - lambda: jmgo_set_power(JmgoState::ON);
 
   - id: script_power_off
     mode: single
     then:
-      - lambda: jmgo_key(${key_sleep});
+      - lambda: jmgo_set_power(JmgoState::ASLEEP);
 
   - id: script_quick_settings
     mode: single
     then:
       - lambda: jmgo_press(${key_quick_settings});
 
-# ── Power switch ──────────────────────────────────────────────────────────────
+# ── Power switch (on = On, off = Asleep) ──────────────────────────────────────────────────────────────
 switch:
   - platform: template
     id: switch_power
@@ -141,7 +154,7 @@ switch:
     device_id: "${projector_id}"
     icon: mdi:projector
     restore_mode: DISABLED
-    lambda: return id(g_online);
+    lambda: return jmgo_shown_state() == JmgoState::ON;
     turn_on_action:
       - script.execute: script_power_on
     turn_off_action:
@@ -263,10 +276,10 @@ button:
     icon: mdi:power-sleep
     entity_category: diagnostic
     on_press:
-      - lambda: jmgo_key(${key_sleep});
+      - lambda: jmgo_set_power(JmgoState::ASLEEP);
 
   - platform: template
-    name: "Power Menu"
+    name: "Power Menu"   # powers off by itself after a short countdown
     device_id: "${projector_id}"
     icon: mdi:power-settings
     entity_category: diagnostic

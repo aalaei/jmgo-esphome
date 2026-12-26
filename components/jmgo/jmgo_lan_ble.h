@@ -6,7 +6,8 @@
 // TCP uses POSIX sockets via lwIP (no WiFi.h needed).
 //
 // Key IDs and macros live in the YAML (substitutions + scripts).
-// This file provides LAN keys, the status monitor, BLE wake and jmgo_press().
+// This file provides LAN keys, the status monitor and BLE wake;
+// jmgo_power.h builds the On/Asleep/Off control on top.
 
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -156,7 +157,7 @@ static void jmgo_ble_advertise_one(const uint8_t* mfr, size_t mfr_len) {
   esphome::delay(30);
 }
 
-// Powers on a projector that is off. Blocks ~4 s; runs in the wake task.
+// Powers on a projector that is off. Blocks ~4 s; runs in the power task.
 static void jmgo_ble_wake_burst() {
   if (!jmgo_nimble_synced) {
     ESP_LOGE("jmgo", "BLE not ready, skipping wake burst");
@@ -241,64 +242,22 @@ static void jmgo_monitor_task(void*) {
   }
 }
 
-// Start the monitor. Call repeatedly once the network is up; starts only once.
-static void jmgo_start() {
+#include "jmgo_power.h"
+
+static void jmgo_power_task(void*) {
+  for (;;) {
+    jmgo_power_step();
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+}
+
+// Start the background tasks. Call repeatedly once the network is up; starts only once.
+static void jmgo_start(uint16_t sleep_key_id) {
   static bool started = false;
   if (started || jmgo_projector_ip_u32 == 0) return;
-  started = xTaskCreate(jmgo_monitor_task, "jmgo_mon", 5120, nullptr, 1, nullptr) == pdPASS;
-  if (!started) ESP_LOGE("jmgo", "Not enough memory to start the monitor task");
-}
-
-// Wake / power on, in a background task so the main loop is never blocked.
-// Requests made while one is running are ignored.
-
-static std::atomic<bool> jmgo_wake_busy{false};
-
-static void jmgo_wake_from_sleep() {
-  // Left Shift wakes the projector like any other key, but cannot click
-  // anything if it turns out to be awake already.
-  for (int attempt = 0; attempt < 2; attempt++) {
-    // After an ESP32 reboot the projector may need a moment to reconnect.
-    for (int i = 0; i < 50 && !jmgo_hid_ready; i++) esphome::delay(100);
-    if (!jmgo_hid_press(0x02, 0)) continue;
-    for (int i = 0; i < 50; i++) {
-      if (jmgo_state == JmgoState::ON) {
-        ESP_LOGI("jmgo", "Projector woken by Bluetooth key press");
-        return;
-      }
-      esphome::delay(100);
-    }
-  }
-  if (jmgo_hid_ready)
-    ESP_LOGW("jmgo", "Projector did not wake up after a Bluetooth key press");
-  else
-    ESP_LOGW("jmgo", "Cannot wake: Bluetooth keyboard not connected. Pair it once with \"Pair Bluetooth Remote\"");
-}
-
-static void jmgo_wake_task(void* param) {
-  const bool burst_only = param != nullptr;
-  const JmgoState state = jmgo_state;
-  if (burst_only || state == JmgoState::OFF || state == JmgoState::UNKNOWN)
-    jmgo_ble_wake_burst();
-  else if (state == JmgoState::ASLEEP)
-    jmgo_wake_from_sleep();
-  jmgo_wake_busy = false;
-  vTaskDelete(nullptr);
-}
-
-static void jmgo_wake_async(bool burst_only = false) {
-  if (jmgo_wake_busy.exchange(true)) return;
-  if (xTaskCreate(jmgo_wake_task, "jmgo_wake", 4096, burst_only ? (void*) 1 : nullptr, 1, nullptr) != pdPASS) {
-    ESP_LOGE("jmgo", "Not enough memory to start the wake task");
-    jmgo_wake_busy = false;
-  }
-}
-
-// Remote button: like on the real remote, any key wakes a sleeping projector
-// (and does nothing else); otherwise the key is sent over the LAN.
-static void jmgo_press(uint16_t key_id) {
-  if (jmgo_state == JmgoState::ASLEEP)
-    jmgo_wake_async();
-  else
-    jmgo_key(key_id);
+  started = true;
+  jmgo_sleep_key_id = sleep_key_id;
+  if (xTaskCreate(jmgo_monitor_task, "jmgo_mon", 5120, nullptr, 1, nullptr) != pdPASS ||
+      xTaskCreate(jmgo_power_task, "jmgo_pwr", 4096, nullptr, 1, nullptr) != pdPASS)
+    ESP_LOGE("jmgo", "Not enough memory to start the background tasks");
 }

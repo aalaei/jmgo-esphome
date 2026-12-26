@@ -7,8 +7,9 @@ Supports ESP32-C3, C6, S3, C5, and classic ESP32.
 
 ## Features
 
-- **Status** sensor: On / Asleep / Off (probed about once a second)
-- Power switch that handles both sleep and power-off
+- **Power State** select: read it or set it to On / Asleep / Off, from any state
+- **Status** sensor with the confirmed state (probed about once a second)
+- Power switch: on, or asleep
 - Any navigation, volume or media button wakes a sleeping projector, like the real remote
 - Full navigation: Up / Down / Left / Right / OK / Back / Home / Menu
 - Volume Up / Down
@@ -127,6 +128,42 @@ substitutions:
   key_quick_settings: "145"
   key_calibrate:      "2012"
 ```
+
+## Power control
+
+| Entity | Use it for |
+|---|---|
+| **Power State** (select) | Dashboards and automations: shows On / Asleep / Off, and can be set to any of them |
+| **Power** (switch) | A simple toggle or voice control: on = On, off = Asleep |
+| **Status** (sensor) | Waiting until a change has really happened |
+
+You never need to check the current state first; the ESP32 picks the route:
+
+| From \ To | On | Asleep | Off |
+|---|---|---|---|
+| **On** | - | Sleep key (Wi-Fi) | hold Sleep key 3 s (Wi-Fi) |
+| **Asleep** | key press (Bluetooth) | - | wake (Bluetooth), then hold Sleep key (Wi-Fi) |
+| **Off** | wake burst (BLE advert) | not possible | - |
+
+*Power State* and *Power* show the requested state at once and fall back to the real one if
+the change fails. Going to sleep takes about 10 s to confirm. Example:
+
+```yaml
+actions:
+  - action: select.select_option
+    target:
+      entity_id: select.projector_power_state   # yours may differ
+    data:
+      option: "On"
+  - wait_template: "{{ is_state('sensor.projector_status', 'On') }}"
+    timeout: "00:01:30"
+```
+
+### Which buttons use Wi-Fi or Bluetooth?
+
+While the projector is on, every button goes over Wi-Fi. While it is asleep, any navigation,
+volume or media button only wakes it, over Bluetooth. While it is off, buttons are ignored.
+**Power Menu** opens the projector's power menu, which powers off after a short countdown.
 
 ## Status
 
