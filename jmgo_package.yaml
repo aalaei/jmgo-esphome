@@ -62,7 +62,7 @@ esp32:
 external_components:
   - source: github://aalaei/jmgo-esphome@main
     components: [jmgo]
-    refresh: 1h
+    refresh: always   # keep the C++ code in step with this file
 
 jmgo:
   projector_ip: "${projector_ip}"
