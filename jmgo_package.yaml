@@ -37,6 +37,8 @@ substitutions:
 
   # Media
   key_play:           "126"   # KEYCODE_MEDIA_PLAY
+  key_pause:          "127"   # KEYCODE_MEDIA_PAUSE
+  key_play_pause:     "85"    # KEYCODE_MEDIA_PLAY_PAUSE (toggle)
 
   # JMGO custom (from PCAP — may vary by firmware version)
   key_quick_settings: "145"   # Quick Settings panel
@@ -269,6 +271,20 @@ button:
     icon: mdi:play
     on_press:
       - lambda: jmgo_press(${key_play});
+
+  - platform: template
+    name: "Pause"
+    device_id: "${projector_id}"
+    icon: mdi:pause
+    on_press:
+      - lambda: jmgo_press(${key_pause});
+
+  - platform: template
+    name: "Play/Pause"
+    device_id: "${projector_id}"
+    icon: mdi:play-pause
+    on_press:
+      - lambda: jmgo_press(${key_play_pause});
 
   - platform: template
     name: "Sleep"

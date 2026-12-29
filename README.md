@@ -13,7 +13,7 @@ Supports ESP32-C3, C6, S3, C5, and classic ESP32.
 - Any navigation, volume or media button wakes a sleeping projector, like the real remote
 - Full navigation: Up / Down / Left / Right / OK / Back / Home / Menu
 - Volume Up / Down
-- Play, Quick Settings, Calibrate, Sleep
+- Play, Pause, Play/Pause, Quick Settings, Calibrate, Sleep
 - BLE wake burst for cold-power-on
 - All key IDs are overridable via YAML substitutions — no C++ edits needed
 
@@ -113,6 +113,8 @@ All projector entities (Power, Up, Down …) will appear under the
 | `key_vol_up` | `24` | Volume Up |
 | `key_vol_down` | `25` | Volume Down |
 | `key_play` | `126` | Media Play |
+| `key_pause` | `127` | Media Pause |
+| `key_play_pause` | `85` | Media Play/Pause toggle |
 | `key_quick_settings` | `145` | Quick Settings panel |
 | `key_calibrate` | `2012` | Lens / image calibration |
 | `key_sleep` | `2011` | Sleep / Standby |
@@ -220,7 +222,9 @@ All codes confirmed from PCAPdroid captures of the official JMGO Android app.
 | 24 | Volume Up |
 | 25 | Volume Down |
 | 82 | Menu |
+| 85 | Media Play/Pause toggle (standard Android code, not from a capture) |
 | 126 | Media Play |
+| 127 | Media Pause (standard Android code, not from a capture) |
 | 145 | Quick Settings |
 | 2011 | Sleep / Standby |
 | 2012 | Calibrate |
