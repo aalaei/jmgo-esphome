@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <string.h>
 #include <atomic>
+#include <string>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "jmgo_ble_hid.h"
@@ -105,6 +106,30 @@ static void jmgo_key(uint16_t key_id, uint32_t hold_ms = 120, uint32_t after_ms 
     jmgo_lan_send(pkt, sizeof(pkt));
   }
   esphome::delay(after_ms);
+}
+
+// The projector's remote service silently drops some ordinary key messages, for
+// example Pause (127) and Play/Pause (85). Its game controller message is not
+// filtered: it injects any Android key code, pressing and releasing it in one go.
+static std::string jmgo_direct_key_packet(uint16_t key_id) {
+  auto varint = [](size_t n) {
+    std::string out;
+    for (; n > 127; n >>= 7) out += (char) ((n & 0x7f) | 0x80);
+    return out + (char) n;
+  };
+  auto field = [&varint](uint8_t number, const std::string& value) {
+    return std::string(1, (char) (number << 3 | 2)) + varint(value.size()) + value;
+  };
+  // source 257 = keyboard, deviceId -1 = virtual, inputType 0 = key press
+  const std::string text = "JMGO_CONTROLLER_JOYSTICK:{\"source\":257,\"deviceId\":-1,\"inputType\":0,"
+                           "\"keys\":[{\"code\":" + std::to_string(key_id) + ",\"value\":1}]}";
+  const std::string msg = field(2, field(4, field(1, "com.google.tv.string") + field(2, text)));
+  return varint(msg.size()) + msg;
+}
+
+static void jmgo_key_direct(uint16_t key_id) {
+  const std::string pkt = jmgo_direct_key_packet(key_id);
+  if (!jmgo_lan_send((const uint8_t*) pkt.data(), pkt.size())) ESP_LOGW("jmgo", "Sending key %u failed", key_id);
 }
 
 // BLE (IDF native NimBLE), started by the monitor task so it never runs

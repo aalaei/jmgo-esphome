@@ -222,12 +222,17 @@ All codes confirmed from PCAPdroid captures of the official JMGO Android app.
 | 24 | Volume Up |
 | 25 | Volume Down |
 | 82 | Menu |
-| 85 | Media Play/Pause toggle (standard Android code, not from a capture) |
+| 85 | Media Play/Pause toggle (sent as a controller message, see below) |
 | 126 | Media Play |
-| 127 | Media Pause (standard Android code, not from a capture) |
+| 127 | Media Pause (sent as a controller message, see below) |
 | 145 | Quick Settings |
 | 2011 | Sleep / Standby |
 | 2012 | Calibrate |
+
+The projector's remote service drops some codes, including 85 and 127, when they arrive as
+ordinary key messages. Those buttons use its game controller message instead, which accepts
+any Android key code. To add a button for another code that seems to do nothing, use
+`jmgo_press(<code>, true)`.
 
 ## Credits
 

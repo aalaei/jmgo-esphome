@@ -98,12 +98,13 @@ static void jmgo_power_step() {
 
 // Remote button. On: send the key over Wi-Fi. Asleep: only wake the projector,
 // like the real remote. Changing state or off: ignored.
-static void jmgo_press(uint16_t key_id) {
+// direct: use jmgo_key_direct(), for keys the normal key message does not pass.
+static void jmgo_press(uint16_t key_id, bool direct = false) {
   JmgoState shown = jmgo_shown_state();
   if (shown == JmgoState::ASLEEP)
     jmgo_set_power(JmgoState::ON);
   else if (shown == JmgoState::ON && jmgo_state == JmgoState::ON)
-    jmgo_key(key_id);
+    direct ? jmgo_key_direct(key_id) : jmgo_key(key_id);
   else
     ESP_LOGD("jmgo", "Key %u ignored: projector is not on", key_id);
 }
