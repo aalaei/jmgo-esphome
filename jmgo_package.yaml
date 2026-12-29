@@ -280,7 +280,7 @@ button:
       - lambda: jmgo_press(${key_pause}, true);
 
   - platform: template
-    name: "Play/Pause"
+    name: "Play Pause"   # no "/": ESPHome reserves it in names
     device_id: "${projector_id}"
     icon: mdi:play-pause
     on_press:
